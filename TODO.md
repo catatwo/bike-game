@@ -26,16 +26,3 @@ as you'd be at that power.
   raced again.
 - **Open questions:** packs as fixed watts or as shares of each rider's FTP;
   which kind of free-ride pacer, or both.
-
-## Achievements
-
-The last thing to build, once everything else is done. Per rider, shown on
-their own screen and announced when earned (with XP):
-
-- Distance: first 10 km, 100 km, 500 km, 1000 km in total.
-- Climbing: Everest's height (8,849 m) in total; the summit in one ride.
-- Routes: every route finished; every route at Advanced level.
-- Segments: a best on every segment; King of the Mountain on one, on all.
-- Workouts: the FTP test; ten workouts; a workout 90% on target.
-- Habits: 3, 7 and 30 days in a row; an hour in one ride.
-- Power: records over every span (5 s, 1, 5 and 20 min).

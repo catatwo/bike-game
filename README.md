@@ -82,6 +82,10 @@ round it, so the roads and landmarks become familiar.
   at the same pace for the same effort. Bonuses for finishing, new bests,
   beating other riders, records and riding on days in a row; titles from
   Rookie to Lightspeed.
+- **Achievements**: 19 per rider, from your first 10 km to climbing Everest's
+  height and riding 30 days in a row. Each has its own XP award, announced on
+  the ride summary; the Achievements screen shows everything earned and your
+  progress towards the rest.
 
 ### For a whole household
 
@@ -302,8 +306,8 @@ it appears.
     round the roundabouts; `ride.gd` is a ride's logic, with no drawing, so it can
     be tested; `rider_physics.gd` turns watts into speed.
   - Routes, workouts and colours are in `catalog.gd`; XP and levels in
-    `levels.gd`; the screens in `main.gd`, `menu.gd`, `hud.gd`, `world.gd`
-    and `minimap.gd`.
+    `levels.gd`; achievements in `achievements.gd`; the screens in `main.gd`,
+    `menu.gd`, `hud.gd`, `world.gd` and `minimap.gd`.
 - `game/run.sh` starts it, and in kiosk mode runs cage with
   `game/kiosk-client.sh`, which sets the refresh rate and starts Godot.
 - `tools/make_sounds.py`: every sound, from code (standard library only).
@@ -313,8 +317,8 @@ it appears.
 
 - `docker compose build` runs everything. The bridge's tests run in its
   image. The game's tests (physics, the island, routes, workouts, rides,
-  saving, XP, the link to the bike) run in its image, followed by a few
-  seconds of a route, a workout and a free ride with a made-up rider, and
+  saving, XP, achievements, the link to the bike) run in its image, followed
+  by a few seconds of a route, a workout and a free ride with a made-up rider, and
   checks of the Exit button and of walking away from a ride. Any failure or
   script error stops the build.
 - Without Docker: `cd bridge && python3 -m unittest`, and
@@ -338,7 +342,7 @@ Docker, for example
 | `--rider=Sam` | ride as Sam (added if missing), without asking who's riding |
 | `--ride=route:city-sprint` | start riding at once (`workout:pyramid`, `free:roam-all`, ...) |
 | `--at=4200` / `--elapsed=600` | start that far along / that far into the ride |
-| `--screen=routes` | open a menu screen (`workouts`, `free`, `history`, `settings`, `riders`, `pause`, `summary`, `sleep`) |
+| `--screen=routes` | open a menu screen (`workouts`, `free`, `history`, `achievements`, `settings`, `riders`, `pause`, `summary`, `sleep`) |
 | `--view=1` | camera: 0 behind, 1 side, 2 rider's eyes |
 | `--keys=down,enter,esc` | press keys, one every 0.4 s (a single letter types it: `enter,S,a,m,enter`) |
 | `--time-scale=40` | run the ride clock 40 times faster |

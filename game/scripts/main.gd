@@ -11,7 +11,7 @@ extends Node3D
 ##   --at=metres            start that far along
 ##   --elapsed=seconds      start a workout that far in
 ##   --screen=name          open a menu screen (routes, workouts, free,
-##                          history, settings, riders, pause, summary, sleep)
+##                          history, achievements, settings, riders, pause, summary, sleep)
 ##   --rider=name           ride as this rider (made if missing)
 ##   --screenshot=path --after=seconds    save a picture, then quit
 ##   --quit-after=seconds
@@ -49,6 +49,7 @@ var settings := Settings.new()
 var riders := Riders.new()
 var rider: Rider  # whoever is riding now
 var history := History.new()  # theirs
+var achievements := Achievements.new()
 var link := BikeLink.new()
 var world := World.new()
 var bike := Bicycle.new()
@@ -85,6 +86,7 @@ func _ready() -> void:
 		args[kv[0]] = kv[1] if kv.size() > 1 else "1"
 	settings.load_file()
 	riders.load_all()
+	_baseline_achievements()
 	if args.has("demo"):
 		link.demo_watts = float(args["demo"])
 	if args.has("demo-max"):
@@ -106,6 +108,7 @@ func _ready() -> void:
 	menu.settings = settings
 	menu.riders = riders
 	menu.history = history
+	menu.achievements = achievements
 	menu.start_ride.connect(_start)
 	menu.resume_ride.connect(_resume)
 	menu.end_ride.connect(_end)
@@ -171,11 +174,31 @@ func _route(spec: Dictionary) -> Route:
 func _use_rider(r: Rider) -> void:
 	rider = r
 	history.dir = r.rides_dir()
+	achievements.dir = r.dir
+	achievements.load_file()
 	menu.rider = r
 	if settings.last_rider != r.id:
 		settings.last_rider = r.id
 		settings.save_file()
 	_apply_settings()
+
+
+func _all_histories() -> Dictionary:
+	var out := {}
+	for r in riders.list:
+		var h := History.new()
+		h.dir = r.rides_dir()
+		out[r.id] = h.rides()
+	return out
+
+
+func _baseline_achievements() -> void:
+	var histories := _all_histories()
+	for r in riders.list:
+		var a := Achievements.new()
+		a.dir = r.dir
+		a.load_file()
+		a.remember(Achievements.qualified(histories, r.id))
 
 
 func _apply_settings() -> void:
@@ -338,9 +361,21 @@ func _end(save: bool) -> void:
 
 func _finish() -> void:
 	var best_before := history.best(ride.route.id) if ride.kind == Ride.Kind.ROUTE else {}
-	var before := history.rides()
+	var histories := _all_histories()
+	var before: Array = histories.get(rider.id, [])
 	var xp := Levels.for_ride(ride, before, best_before) if ride.elapsed >= 60.0 else {}
+	var after := histories.duplicate()
+	var own := before.duplicate()
+	own.append(ride.summary())
+	after[rider.id] = own
+	var earned := achievements.newly_earned(histories, after, rider.id)
+	for a in earned:
+		xp["parts"].append(["Achievement: %s" % a["name"], a["xp"]])
+		xp["total"] += int(a["xp"])
 	var extra := {}
+	if not earned.is_empty():
+		extra["achievements"] = earned.map(func(a: Dictionary) -> Dictionary:
+			return {"id": a["id"], "name": a["name"], "xp": a["xp"]})
 	if ride.workout and ride.workout.id == Workout.TEST_ID:
 		extra["ftp_test"] = Workout.test_result(ride.samples)
 		extra["ftp_before"] = ride.ftp
@@ -349,6 +384,9 @@ func _finish() -> void:
 	if not ride.new_records().is_empty():
 		extra["records"] = ride.new_records()
 	var summary := history.save(ride, xp, extra)
+	if summary.has("file"):
+		achievements.remember(Achievements.qualified(histories, rider.id)
+				+ Achievements.qualified(after, rider.id))
 	_idle = 0.0
 	_stopped = 0.0
 	state = State.SUMMARY
@@ -359,7 +397,7 @@ func _finish() -> void:
 	sound.music("menu")
 	var pb: bool = ride.kind == Ride.Kind.ROUTE and ride.finished and summary.has("file") \
 			and not best_before.is_empty() and summary["time"] < best_before["time"]
-	sound.play("pb" if pb else "finish")
+	sound.play("levelup" if not earned.is_empty() else ("pb" if pb else "finish"))
 
 
 func _open_screen(name: String) -> void:

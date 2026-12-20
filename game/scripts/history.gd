@@ -32,19 +32,23 @@ func save(ride: Ride, xp := {}, extra := {}) -> Dictionary:
 	DirAccess.make_dir_recursive_absolute(dir)
 	var stamp: String = summary["date"].replace(":", "").replace(" ", "_").replace("-", "")
 	var name := "%s_%s" % [stamp, summary["id"]]
-	summary["file"] = name
 	var f := FileAccess.open(dir.path_join(name + ".json"), FileAccess.WRITE)
 	if f == null:
 		push_warning("couldn't save the ride: %s" % error_string(FileAccess.get_open_error()))
 		return summary
+	summary["file"] = name
 	f.store_string(JSON.stringify({"summary": summary, "samples": ride.samples}))
 	f.close()
 	var all := rides()
 	all.append(summary)
 	var idx := FileAccess.open(_index_path(), FileAccess.WRITE)
-	if idx:
-		idx.store_string(JSON.stringify(all, " "))
-		idx.close()
+	if idx == null:
+		summary.erase("file")
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(dir.path_join(name + ".json")))
+		push_warning("couldn't save the ride index: %s" % error_string(FileAccess.get_open_error()))
+		return summary
+	idx.store_string(JSON.stringify(all, " "))
+	idx.close()
 	return summary
 
 

@@ -752,6 +752,20 @@ func test_history_keeps_rides_bests_and_ghosts() -> void:
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(h.dir))
 
 
+func test_a_failed_ride_save_is_not_marked_as_saved() -> void:
+	var path := _test_dir("save_failure")
+	var blocker := FileAccess.open(path, FileAccess.WRITE)
+	blocker.store_string("not a directory")
+	blocker.close()
+	var h := History.new()
+	h.dir = path
+	var r := Ride.create(Ride.Kind.FREE, Route.from_spec(Catalog.find(Catalog.free_rides(), "free-flat")),
+			null, 80.0, 200.0)
+	r.elapsed = 61.0
+	check(not h.save(r).has("file"), "a failed save has no file marker")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+
+
 # --- XP and levels ---------------------------------------------------------
 
 ## `seconds` of steady riding at `watts`, as a ride's samples.
@@ -878,6 +892,96 @@ func test_history_keeps_xp() -> void:
 	check(h.rides()[0]["xp_parts"].size() == xp["parts"].size(), "with its parts")
 	check(Levels.total(h.rides(), 200.0) == xp["total"], "and counted")
 	Riders._remove_tree(ProjectSettings.globalize_path(h.dir))
+
+
+func _achievement_summary(kind: String, id: String, date: String, values := {}) -> Dictionary:
+	var s := {"kind": kind, "id": id, "date": date, "completed": true,
+		"distance": 0.0, "ascent": 0.0, "time": 100.0}
+	s.merge(values, true)
+	return s
+
+
+func test_achievement_totals_and_one_time_awards() -> void:
+	var before := {"1": [_achievement_summary("free", "free-flat", "2026-10-01 08:00:00",
+		{"distance": 9000.0, "ascent": 100.0})]}
+	var after := before.duplicate(true)
+	after["1"].append(_achievement_summary("free", "free-flat", "2026-10-02 08:00:00",
+		{"distance": 2000.0, "ascent": Achievements.EVEREST, "time": 3600.0,
+		"powers": {"5": 400.0, "60": 300.0, "300": 250.0, "1200": 200.0}}))
+	var a := Achievements.new()
+	a.dir = _test_dir("achievements")
+	var earned := a.newly_earned(before, after, "1")
+	var ids: Array = earned.map(func(x: Dictionary) -> String: return x["id"])
+	for id in ["distance-10", "climb-total", "climb-single", "ride-hour", "power-all"]:
+		check(ids.has(id), "%s unlocked: %s" % [id, ids])
+	check(not ids.has("distance-100"), "only the distance reached")
+	check(earned.all(func(x: Dictionary) -> bool: return x["xp"] > 0), "every award has XP")
+	check(a.newly_earned(after, after, "1").is_empty(), "the same ride can't unlock one twice")
+	a.remember(Achievements.qualified(after, "1"))
+	var loaded := Achievements.new()
+	loaded.dir = a.dir
+	loaded.load_file()
+	check(loaded.newly_earned(before, after, "1").is_empty(), "saved awards are never awarded again")
+	check(Achievements.DEFINITIONS.size() == 19, "all the designed achievements exist")
+	Riders._remove_tree(ProjectSettings.globalize_path(a.dir))
+
+
+func test_achievement_routes_workouts_and_streaks() -> void:
+	var rides := []
+	var start := Time.get_unix_time_from_datetime_string("2026-09-01")
+	for d in 30:
+		var date := Time.get_date_string_from_unix_time(start + d * 86400) + " 08:00:00"
+		rides.append(_achievement_summary("free", "free-flat", date))
+	for spec in Catalog.routes():
+		rides.append(_achievement_summary("route", spec["id"], "2026-10-02 09:00:00"))
+	for i in 9:
+		rides.append(_achievement_summary("workout", "first-spin", "2026-10-03 09:00:00",
+			{"on_target": {"power": 100, "cadence": 89} if i == 8 else {}}))
+	rides.append(_achievement_summary("workout", Workout.TEST_ID, "2026-10-03 10:00:00"))
+	var measured := Achievements.evaluate({"1": rides}, "1")
+	for id in ["streak-3", "streak-7", "streak-30", "routes-all", "routes-advanced", "ftp-test"]:
+		check(measured[id]["earned"], id)
+	check(not measured["workouts-ten"]["earned"], "the FTP test isn't one of the ten workouts")
+	check(not measured["workout-target"]["earned"], "power and cadence both need 90%")
+	rides.append(_achievement_summary("workout", "first-spin", "2026-10-04 09:00:00",
+		{"on_target": {"power": 90, "cadence": 90}}))
+	measured = Achievements.evaluate({"1": rides}, "1")
+	check(measured["workouts-ten"]["earned"] and measured["workout-target"]["earned"],
+			"ten workouts and 90% on target")
+	var unfinished := [_achievement_summary("route", "city-sprint", "2026-10-01 08:00:00",
+		{"completed": false})]
+	check(not Achievements.evaluate({"1": unfinished}, "1")["routes-all"]["earned"],
+			"only finished routes count")
+
+
+func test_achievement_segments_and_kom_stay_earned() -> void:
+	var mine := []
+	var theirs := []
+	for i in Island.SEGMENTS.size():
+		var seg: Dictionary = Island.SEGMENTS[i]
+		mine.append({"id": seg["id"], "name": seg["name"], "time": 100.0 + i})
+		theirs.append({"id": seg["id"], "name": seg["name"], "time": 90.0 + i})
+	var one := {"1": [_achievement_summary("free", "free-flat", "2026-10-01 08:00:00",
+		{"segments": [mine[0]]})]}
+	check(Achievements.evaluate(one, "1")["kom-one"]["earned"]
+			and not Achievements.evaluate(one, "1")["kom-all"]["earned"], "one KOM, but not all")
+	var rides := [_achievement_summary("free", "free-flat", "2026-10-01 08:00:00", {"segments": mine})]
+	var histories := {"1": rides}
+	check(Achievements.evaluate(histories, "1")["segments-all"]["earned"], "a best on every segment")
+	check(Achievements.evaluate(histories, "1")["kom-all"]["earned"], "fastest on every segment")
+	var a := Achievements.new()
+	a.dir = _test_dir("kom")
+	a.remember(Achievements.qualified(histories, "1"))
+	var contested := {"1": rides, "2": [_achievement_summary("free", "free-flat",
+		"2026-10-02 08:00:00", {"segments": theirs})]}
+	check(not Achievements.evaluate(contested, "1")["kom-one"]["earned"], "another rider can take the records")
+	var loaded := Achievements.new()
+	loaded.dir = a.dir
+	loaded.load_file()
+	var rows := loaded.status(contested, "1")
+	check(rows.filter(func(x: Dictionary) -> bool: return x["id"] == "kom-all")[0]["earned"],
+			"an achievement stays earned after the record is beaten")
+	Riders._remove_tree(ProjectSettings.globalize_path(a.dir))
 
 
 # --- the link to the bike ----------------------------------------------------

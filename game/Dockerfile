@@ -62,12 +62,12 @@ RUN set -eu; mkdir -p -m 1777 /tmp/home /data; \
         godot --headless --path /game -- --demo=200 --ride=$ride --quit-after=4 > /tmp/smoke.log 2>&1; \
         if grep -E "SCRIPT ERROR" /tmp/smoke.log; then exit 1; fi; \
     done; \
-    # The menu's Exit (the last of six buttons, with no ride saved yet): status
+    # The menu's Exit (the last of seven buttons, with no ride saved yet): status
     # 10 in kiosk mode, so the kiosk wrapper knows it was the button, and 0 on
     # a desktop.
     for mode in kiosk:10 window:0; do \
         s=0; XDG_DATA_HOME=/tmp/exit-${mode%:*} BIKE_GAME_MODE=${mode%:*} godot --headless --path /game -- \
-            --keys=down,down,down,down,down,enter --quit-after=20 > /tmp/exit.log 2>&1 || s=$?; \
+            --keys=down,down,down,down,down,down,enter --quit-after=20 > /tmp/exit.log 2>&1 || s=$?; \
         [ "$s" = "${mode#*:}" ] || { echo "Exit in ${mode%:*} mode: status $s"; cat /tmp/exit.log; exit 1; }; \
     done; \
     # Walking away from a ride (no bike, so no pedalling) saves it.

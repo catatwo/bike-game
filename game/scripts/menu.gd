@@ -17,6 +17,7 @@ var settings: Settings
 var riders: Riders
 var rider: Rider  # whoever is riding now
 var history: History  # theirs
+var achievements: Achievements
 var accent := UiStyle.ACCENT
 var _stack: Array[Control] = []
 var _status := UiStyle.label("", 26, UiStyle.DIM)
@@ -130,6 +131,8 @@ func open_screen(name: String) -> void:
 			_push(_free_screen())
 		"history":
 			_push(_history_screen())
+		"achievements":
+			_push(_achievements_screen())
 		"settings":
 			_push(_settings_screen())
 
@@ -361,6 +364,10 @@ func _main_screen() -> Control:
 	box.add_child(_button("Workouts", func() -> void: _push(_workouts_screen()),
 			"10 min to 1 hour"))
 	box.add_child(_button("History", func() -> void: _push(_history_screen())))
+	var unlocked := achievements.status(_all_histories(), rider.id).filter(
+			func(a: Dictionary) -> bool: return a["earned"]).size()
+	box.add_child(_button("Achievements", func() -> void: _push(_achievements_screen()),
+			"%d / %d earned" % [unlocked, Achievements.DEFINITIONS.size()]))
 	box.add_child(_button("Settings", func() -> void: _push(_settings_screen())))
 	box.add_child(_button("Exit", func() -> void: exit_requested.emit()))
 	box.add_child(_gap(8))
@@ -458,6 +465,15 @@ func _fastest_on(id: String) -> Dictionary:
 		var t := h.segment_best(id)
 		if t < float(out.get("time", INF)):
 			out = {"name": r.name, "time": t}
+	return out
+
+
+func _all_histories() -> Dictionary:
+	var out := {}
+	for r in riders.list:
+		var h := History.new()
+		h.dir = r.rides_dir()
+		out[r.id] = h.rides()
 	return out
 
 
@@ -634,6 +650,30 @@ func _free_detail(box: VBoxContainer, it: Dictionary) -> void:
 		box.add_child(UiStyle.label("A different way round every time", 30, accent))
 	box.add_child(_wrap("No finish line: ride as long as you like, then Esc to finish and save. The bar at the bottom shows the road ahead.",
 			26, UiStyle.FAINT))
+
+
+func _achievements_screen() -> Control:
+	var rows := achievements.status(_all_histories(), rider.id)
+	var items := []
+	var earned := 0
+	for a in rows:
+		if a["earned"]:
+			earned += 1
+		items.append({"id": a["id"], "name": a["name"], "achievement": a,
+			"right": "Earned" if a["earned"] else Achievements.progress(a),
+			"pick": func() -> void: pass})
+	return _list_screen("ACHIEVEMENTS", items, "", _achievement_detail,
+			"%s: %d of %d earned    Esc: back" % [rider.name, earned, rows.size()])
+
+
+func _achievement_detail(box: VBoxContainer, it: Dictionary) -> void:
+	var a: Dictionary = it["achievement"]
+	box.add_child(UiStyle.label(a["name"], 50, UiStyle.INK, true, 800))
+	box.add_child(UiStyle.label(a["group"].to_upper(), 24, accent, true, 700))
+	box.add_child(_wrap(a["about"], 30))
+	box.add_child(UiStyle.label("Earned" if a["earned"] else "Progress: " + Achievements.progress(a),
+			34, UiStyle.GOOD if a["earned"] else UiStyle.WARN, true, 700))
+	box.add_child(UiStyle.label("+%d XP" % a["xp"], 34, accent, true, 700))
 
 
 func _history_screen() -> Control:
@@ -1142,8 +1182,13 @@ func _summary_screen(s: Dictionary, best_before: Dictionary, xp_before: int) -> 
 	if not recs.is_empty():
 		extras.append("New records: " + ", ".join(recs.map(func(r: Array) -> String:
 			return "%s %d W (was %d)" % [Ride.SPAN_NAMES[int(r[0])], r[1], r[2]])))
+	var earned: Array = s.get("achievements", [])
+	if not earned.is_empty():
+		extras.append("Achievements: " + ", ".join(earned.map(func(a: Dictionary) -> String:
+			return "%s (+%d XP)" % [a["name"], a["xp"]])))
 	for line in extras:
-		var el := _wrap(line, 28, UiStyle.GOOD if line.begins_with("New") else UiStyle.DIM, 820)
+		var bright: bool = line.begins_with("New") or line.begins_with("Achievements")
+		var el := _wrap(line, 28, UiStyle.GOOD if bright else UiStyle.DIM, 820)
 		el.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		box.add_child(el)
 	var test: Dictionary = s.get("ftp_test", {})

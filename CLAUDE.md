@@ -44,9 +44,8 @@ config). The history was started afresh when it went public.
 
 ## Not built yet
 
-`TODO.md` holds computer riders (bots) and achievements, with how they'd
-work. The maintainer put both off (2026-09-29); achievements are meant to be the
-very last thing built. Day and night was ruled out.
+`TODO.md` holds computer riders (bots), with how they'd work. The maintainer
+put them off (2026-09-29). Day and night was ruled out.
 
 ## The bike
 
@@ -240,6 +239,12 @@ another computer running this bridge, keeps the bridge from finding it.
   that's what makes it fair between riders (`test_xp_is_fair_across_riders`).
   Rides from before XP are estimated from average power (`Levels.estimate`).
   Changing a constant in `levels.gd` changes only future rides and estimates.
+- **Achievements** (`Achievements`, `riders/<n>/achievements.json`) are measured
+  from the rider's saved rides, with everyone's rides for King of the Mountain.
+  At a save, `main._finish` compares before and after, adds each new award's XP
+  to that ride before `History.save`, then remembers it. Remembered awards stay
+  earned when another rider later takes a KOM. Existing achievements are
+  baselined for every rider at startup, without XP.
 - **The FTP test is a workout built for the rider's FTP** (`Workout.ftp_test`,
   id `ftp-test`, not in `Catalog`). It ends when power stays under
   `TEST_GIVE_UP` of the target for `TEST_GIVE_UP_AFTER` s (`main._test_check`,
