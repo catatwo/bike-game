@@ -2,7 +2,8 @@
 # Runs inside cage, as its one client: put each screen on its fastest refresh
 # rate at its native resolution, then run the game with the arguments given.
 # Monitors advertise native@60 Hz as "preferred" even when they do 144 Hz, and
-# cage takes the preferred mode. GAME_MODE=1920x1080@120 forces a mode.
+# cage takes the preferred mode. GAME_MODE=1920x1080@120 forces a mode (the
+# screen's nearest to it, within 1 Hz).
 #
 # EXIT_ACTION=poweroff: the menu's Exit button (exit status 10, EXIT_STATUS in
 # main.gd) shuts the computer down, through the host's logind on the system
@@ -24,11 +25,25 @@ best_modes() {
         END { for (o in pref) print o, pref[o], text[o, pref[o]] }'
 }
 
+# listed_mode <output> <mode>, from wlr-randr's listing: the mode as the screen
+# lists it. wlr-randr wants the refresh rate to the last digit (119.982002Hz).
+listed_mode() {
+    awk -v want_out="$1" -v want="$2" '
+        BEGIN { split(want, w, "@"); off = 1 }
+        /^[^ ]/ { out = $1; next }
+        w[2] != "" && out == want_out && / px, .* Hz/ && $1 == w[1] {
+            d = $3 - w[2]; if (d < 0) d = -d
+            if (d <= off) { off = d; found = w[1] "@" $3 "Hz" }
+        }
+        END { print found != "" ? found : want }'
+}
+
 if command -v wlr-randr >/dev/null 2>&1; then
     if [ -n "${GAME_MODE:-}" ]; then
         for out in $(wlr-randr | awk '/^[^ ]/ {print $1}'); do
-            wlr-randr --output "$out" --mode "$GAME_MODE" \
-                && echo "bike-game: $out at $GAME_MODE"
+            mode=$(wlr-randr | listed_mode "$out" "$GAME_MODE")
+            wlr-randr --output "$out" --mode "$mode" \
+                && echo "bike-game: $out at $mode"
         done
     else
         wlr-randr | best_modes | while read -r out res hz; do

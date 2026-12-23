@@ -396,6 +396,24 @@ func test_power_records() -> void:
 	Riders._remove_tree(ProjectSettings.globalize_path(h.dir))
 
 
+func test_the_same_power_again_is_not_a_record() -> void:
+	# Records are saved in whole watts, so 150.4 W is kept as 150: the same
+	# ride again used to beat it, every time.
+	var road := Route.from_spec(Catalog.find(Catalog.free_rides(), "free-flat"))
+	var h := History.new()
+	h.dir = _test_dir("same_power")
+	for watts in [150.4, 150.4, 151.4]:
+		var r := Ride.create(Ride.Kind.FREE, road, null, 80.0, 200.0)
+		r.records_before = h.records()
+		for i in 70 * 10:
+			r.update(watts, 90.0, 0.1)
+		var told := r.events.filter(func(e: Array) -> bool: return e[0] == "record").size()
+		var want := 2 if watts > 151.0 else 0
+		check(told == want and r.new_records().size() == want, "%.1f W: %d told, %s" % [watts, told, r.new_records()])
+		h.save(r)
+	Riders._remove_tree(ProjectSettings.globalize_path(h.dir))
+
+
 func test_segment_and_record_xp() -> void:
 	var r := _ride_route(Catalog.find(Catalog.routes(), "summit-climb"), 250.0)
 	var t: float = r.segments_done[0]["time"]
@@ -578,6 +596,17 @@ func test_the_clock_stops_when_the_rider_stops() -> void:
 		r.update(0.0, 0.0, 0.1)
 	check(r.paused(), "paused")
 	check(r.elapsed - moving < 25.0, "only the coast-down counted (%.1f s)" % (r.elapsed - moving))
+
+
+func test_the_clock_starts_with_the_first_pedal_stroke() -> void:
+	var road := Route.from_spec(Catalog.find(Catalog.routes(), "city-sprint"))
+	var r := Ride.create(Ride.Kind.ROUTE, road, null, 80.0, 200.0)
+	for i in 600:
+		r.update(0.0, 0.0, 1.0 / 60.0)
+	check(r.elapsed == 0.0 and r.samples.is_empty(), "nothing counted before pedalling (%.2f s)" % r.elapsed)
+	check(r.paused(), "waiting")
+	r.update(200.0, 90.0, 1.0 / 60.0)
+	check(r.elapsed > 0.0 and not r.paused(), "pedalling starts it")
 
 
 func test_free_ride_effort_changes_the_gradient() -> void:
@@ -766,6 +795,57 @@ func test_a_failed_ride_save_is_not_marked_as_saved() -> void:
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
 
+## Writes only the first part of a file, as a power cut mid-save would.
+func _cut_short(path: String, keep: int) -> void:
+	var text := FileAccess.get_file_as_string(path)
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string(text.substr(0, keep))
+	f.close()
+
+
+func test_a_broken_index_is_made_again_from_the_rides() -> void:
+	var road := Route.from_spec(Catalog.find(Catalog.free_rides(), "free-flat"))
+	var h := History.new()
+	h.dir = _test_dir("broken_index")
+	var save := func(day: int) -> void:
+		var r := Ride.create(Ride.Kind.FREE, road, null, 80.0, 200.0)
+		r.started_at = "2026-12-0%d 08:00:00" % day
+		r.elapsed = 100.0
+		h.save(r, {"total": 10 * day, "parts": []})
+	for day in [1, 2, 3]:
+		save.call(day)
+	var before := h.rides()
+	var index := h.dir.path_join("index.json")
+	for keep in [0, 200]:
+		_cut_short(index, keep)
+		check(h.rides() == before, "every ride is back, in order (index cut to %d)" % keep)
+		check(JSON.parse_string(FileAccess.get_file_as_string(index)) is Array, "and the index is whole again")
+	_cut_short(index, 200)
+	save.call(4)
+	check(h.rides().size() == 4, "saving over a broken index loses nothing, and adds one (%d)" % h.rides().size())
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(index))
+	check(h.rides().size() == 4, "nor does a missing one")
+	check(Array(DirAccess.get_files_at(h.dir)).all(func(f: String) -> bool: return f.ends_with(".json")),
+			"no half-written files left behind")
+	Riders._remove_tree(ProjectSettings.globalize_path(h.dir))
+
+
+func test_a_rider_with_broken_settings_is_still_there() -> void:
+	for keep in [0, 16]:
+		var rs := Riders.new()
+		rs.root = _test_dir("broken_rider")
+		rs.load_all("user://no-such-settings.cfg", "user://no-such-rides")
+		var ana := rs.add("Ana")
+		_cut_short(ana.dir.path_join("rider.cfg"), keep)
+		DirAccess.make_dir_recursive_absolute(rs.root.path_join("7"))  # left over from a delete
+		var again := Riders.new()
+		again.root = rs.root
+		again.load_all("user://no-such-settings.cfg", "user://no-such-rides")
+		var names := again.list.map(func(r: Rider) -> String: return r.name)
+		check(names == ["Rider 1", "Rider 2"], "kept, under a stand-in name: %s" % [names])
+		Riders._remove_tree(ProjectSettings.globalize_path(rs.root))
+
+
 # --- XP and levels ---------------------------------------------------------
 
 ## `seconds` of steady riding at `watts`, as a ride's samples.
@@ -867,6 +947,21 @@ func test_ftp_test_result() -> void:
 	check(Workout.test_result(samples.slice(0, 330)).is_empty(), "no answer from the warm-up alone")
 
 
+func test_an_ftp_test_without_an_answer_is_not_done() -> void:
+	for seconds in [330, 400]:  # half a minute into the ramp, and over a minute
+		var r := Ride.create(Ride.Kind.WORKOUT, Route.from_spec(Catalog.workout_road()),
+				Workout.ftp_test(200.0), 80.0, 200.0)
+		for i in seconds * 10:
+			r.update(100.0, 90.0, 0.1)
+		r.finished = true  # as main._test_check does when the rider can't keep up
+		var done: bool = seconds == 400
+		check(Workout.test_result(r.samples).is_empty() != done, "%d s: an answer or not" % seconds)
+		check(r.summary()["completed"] == done, "%d s: completed %s" % [seconds, r.summary()["completed"]])
+		var names: Array = Levels.for_ride(r, [], {})["parts"].map(func(p: Array) -> String: return p[0])
+		check(names.has("FTP test done") == done, "%d s: %s" % [seconds, names])
+		check(Achievements.evaluate({"1": [r.summary()]}, "1")["ftp-test"]["earned"] == done, "%d s: the achievement" % seconds)
+
+
 func test_beating_another_riders_best() -> void:
 	var spec := Catalog.find(Catalog.routes(), "city-sprint")
 	var fast := _ride_route(spec, 260.0)
@@ -924,6 +1019,20 @@ func test_achievement_totals_and_one_time_awards() -> void:
 	check(loaded.newly_earned(before, after, "1").is_empty(), "saved awards are never awarded again")
 	check(Achievements.DEFINITIONS.size() == 19, "all the designed achievements exist")
 	Riders._remove_tree(ProjectSettings.globalize_path(a.dir))
+
+
+func test_the_big_climb_is_one_ride_and_can_be_done() -> void:
+	var climbed := func(metres: Array) -> Dictionary:
+		var rides := metres.map(func(m: float) -> Dictionary:
+			return _achievement_summary("free", "mountain-laps", "2026-10-01 08:00:00", {"ascent": m}))
+		return Achievements.evaluate({"1": rides}, "1")
+	check(not climbed.call([300.0, 300.0])["climb-single"]["earned"], "two rides don't add up to it")
+	check(climbed.call([500.0])["climb-single"]["earned"], "500 m in one does")
+	check(not climbed.call([500.0])["climb-total"]["earned"], "and isn't Everest")
+	var r := Ride.create(Ride.Kind.FREE, Route.from_spec(Catalog.find(Catalog.free_rides(), "mountain-laps")), null, 80.0, 150.0)
+	while r.elapsed < 5400.0:
+		r.update(150.0, 85.0, 0.1)
+	check(r.summary()["ascent"] >= Achievements.BIG_CLIMB, "an hour and a half at 150 W gets there (%d m)" % r.summary()["ascent"])
 
 
 func test_achievement_routes_workouts_and_streaks() -> void:

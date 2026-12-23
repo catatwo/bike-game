@@ -123,7 +123,6 @@ func set_colors(frame_color: Color, rider_color: Color) -> void:
 	_tyre_mat.set_shader_parameter("power", 3.0)
 	_tyre_mat.set_shader_parameter("strength", 0.9)
 	_rider_mat.set_shader_parameter("kit", rider_color)
-	_rider_mat.set_shader_parameter("dark", Color(0.035, 0.04, 0.065).lerp(rider_color, 0.04))
 	_rider_mat.set_shader_parameter("glow", rider_color.lerp(Color.WHITE, 0.25))
 
 

@@ -301,6 +301,7 @@ func _start(kind: String, id: String) -> void:
 				hud.minimap.ghost_color = owner.rgb()
 	rider.last_choice = kind + ":" + id
 	rider.save_file()
+	settings.save_file()  # pedalling can start a ride from the Settings screen
 	world.setup(route, settings.quality)
 	hud.setup(ride, world.palette["edge"], rider.ftp)
 	hud.reset_power_color()
@@ -368,7 +369,8 @@ func _finish() -> void:
 	var own := before.duplicate()
 	own.append(ride.summary())
 	after[rider.id] = own
-	var earned := achievements.newly_earned(histories, after, rider.id)
+	# (A ride under a minute isn't saved, so it earns nothing.)
+	var earned := achievements.newly_earned(histories, after, rider.id) if ride.elapsed >= 60.0 else []
 	for a in earned:
 		xp["parts"].append(["Achievement: %s" % a["name"], a["xp"]])
 		xp["total"] += int(a["xp"])
@@ -525,8 +527,6 @@ func _drive_bike() -> void:
 		link.send_grade(ride.bike_grade(rider.hill_feel))
 
 
-## The FTP test ends when the rider can't keep up in the ramp: under
-## TEST_GIVE_UP of the target for TEST_GIVE_UP_AFTER seconds.
 func _segment_entered(seg: Dictionary) -> void:
 	var best: float = ride.segment_best_now.get(seg["id"], INF)
 	var kom: Dictionary = ride.segment_kom_now.get(seg["id"], {})
@@ -564,6 +564,8 @@ func _segment_done(result: Dictionary) -> void:
 		ride.segment_kom_now[id] = {"name": rider.name, "time": t, "self": true}
 
 
+## The FTP test ends when the rider can't keep up in the ramp: under
+## TEST_GIVE_UP of the target for TEST_GIVE_UP_AFTER seconds.
 func _test_check(delta: float) -> void:
 	if ride.workout == null or ride.workout.id != Workout.TEST_ID \
 			or ride.elapsed < Workout.TEST_WARMUP + 20.0:
@@ -714,6 +716,8 @@ func _walk_away_check(real: float) -> void:
 ## Nothing to do: a black screen at a few frames a second, no music.
 func _sleep() -> void:
 	sleeping = true
+	rider.save_file()  # walked away from the Settings screen: waking closes it
+	settings.save_file()
 	menu.show_sleep(true)
 	sound.music("")
 	world.visible = false

@@ -2,6 +2,7 @@ class_name Achievements
 extends RefCounted
 
 const EVEREST := 8849.0
+const BIG_CLIMB := 500.0  # m in one ride: past any route (319 m), about 80 min of Mountain laps at 150 W
 const ON_TARGET := 90.0
 const DEFINITIONS := [
 	{"id": "distance-10", "group": "Distance", "name": "First 10 km",
@@ -14,8 +15,8 @@ const DEFINITIONS := [
 		"about": "Ride 1000 km in total.", "xp": 1000, "metric": "distance", "target": 1000000.0, "format": "km"},
 	{"id": "climb-total", "group": "Climbing", "name": "Everest",
 		"about": "Climb 8,849 m, Everest's height, in total.", "xp": 500, "metric": "ascent", "target": EVEREST, "format": "m"},
-	{"id": "climb-single", "group": "Climbing", "name": "The summit in one ride",
-		"about": "Climb 8,849 m in one ride.", "xp": 1000, "metric": "ride_ascent", "target": EVEREST, "format": "m"},
+	{"id": "climb-single", "group": "Climbing", "name": "500 m up in one ride",
+		"about": "Climb 500 m in one ride. Mountain laps is the place for it.", "xp": 300, "metric": "ride_ascent", "target": BIG_CLIMB, "format": "m"},
 	{"id": "routes-all", "group": "Routes", "name": "Every route",
 		"about": "Finish every route on the island.", "xp": 500, "metric": "routes", "format": "count"},
 	{"id": "routes-advanced", "group": "Routes", "name": "Every Advanced route",
@@ -77,12 +78,9 @@ func remember(ids: Array) -> void:
 	DirAccess.make_dir_recursive_absolute(dir)
 	var names := unlocked.keys()
 	names.sort()
-	var f := FileAccess.open(_path(), FileAccess.WRITE)
-	if f:
-		f.store_string(JSON.stringify({"unlocked": names}, " "))
-		f.close()
-	else:
-		push_warning("couldn't save achievements: %s" % error_string(FileAccess.get_open_error()))
+	var err := SafeFile.store(_path(), JSON.stringify({"unlocked": names}, " "))
+	if err != OK:
+		push_warning("couldn't save achievements: %s" % error_string(err))
 
 
 func status(histories: Dictionary, rider_id: String) -> Array:

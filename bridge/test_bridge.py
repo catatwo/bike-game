@@ -426,7 +426,8 @@ class DroppedLinks(unittest.IsolatedAsyncioTestCase):
     async def test_again_once_the_gap_has_passed(self):
         with mock.patch.object(bikebridge, "RESTART_GAP", 0.0):
             await self.run_until(10)
-        self.assertEqual([n for n, _ in self.restarts], [3, 6, 9])
+        # (It may connect a few more times before the test sees the tenth.)
+        self.assertEqual([n for n, _ in self.restarts][:3], [3, 6, 9])
 
     async def test_links_that_last_restart_nothing(self):
         with mock.patch.object(bikebridge, "SHORT_LINK", 0.0):

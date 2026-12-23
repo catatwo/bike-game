@@ -67,7 +67,7 @@ static func for_ride(ride: Ride, before: Array, best_before: Dictionary) -> Dict
 		if not ride.rival.is_empty() and not ride.rival.get("self", false) \
 				and ride.elapsed < float(ride.rival.get("time", 0.0)):
 			parts.append(["beat %s's best" % ride.rival["name"], BEAT_RIVAL])
-	elif ride.finished and ride.kind == Ride.Kind.WORKOUT:
+	elif ride.completed() and ride.kind == Ride.Kind.WORKOUT:
 		parts.append(["FTP test done" if ride.workout.id == Workout.TEST_ID else "workout done", FINISHED])
 	# Each segment once, its fastest time this ride (laps can repeat one).
 	var fastest := {}

@@ -20,7 +20,14 @@ func load_all(old_settings := Settings.PATH, old_rides := "user://rides") -> voi
 	for d in DirAccess.get_directories_at(root):
 		if d.is_valid_int():
 			var r := _rider(d)
-			if r.load_file():
+			var known := r.load_file() and r.name != ""
+			# Broken settings mustn't hide a rider and their rides. A folder with
+			# neither is left over from a delete.
+			if known or FileAccess.file_exists(r.dir.path_join("rider.cfg")) \
+					or DirAccess.dir_exists_absolute(r.rides_dir()):
+				if not known:
+					r.name = "Rider " + d
+					push_warning("rider %s's settings can't be read: starting them afresh" % d)
 				list.append(r)
 	list.sort_custom(func(a: Rider, b: Rider) -> bool: return int(a.id) < int(b.id))
 	if list.is_empty():

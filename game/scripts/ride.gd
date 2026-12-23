@@ -30,7 +30,7 @@ var energy := 0.0  # J
 var max_power := 0.0
 var ascent := 0.0
 var finished := false
-var idle := 0.0
+var idle := INF  # s stopped; the clock waits for the first pedal stroke
 var _unpowered := 0.0
 var started_at := ""
 var samples: Array = []  # once a second: [elapsed, distance, power, cadence]
@@ -267,18 +267,31 @@ func _track_power() -> void:
 			var avg: float = _span_sums[span] / span
 			if avg > power_best.get(span, 0.0):
 				power_best[span] = avg
-				if records_before.has(span) and avg > records_before[span] and not _told_records.has(span):
+				if _beats_record(span, avg) and not _told_records.has(span):
 					_told_records[span] = true
 					events.append(["record", span, avg])
+
+
+## Whether an average is a new record over a span. Records are saved (and
+## shown) in whole watts, so it's compared as one: 150.4 W isn't more than
+## an earlier 150.4 W kept as 150.
+func _beats_record(span: int, watts: float) -> bool:
+	return records_before.has(span) and roundf(watts) > roundf(records_before[span])
 
 
 ## New records this ride: [[span, W, the record before]], shortest first.
 func new_records() -> Array:
 	var out := []
 	for span in RECORD_SPANS:
-		if power_best.has(span) and records_before.has(span) and power_best[span] > records_before[span]:
+		if power_best.has(span) and _beats_record(span, power_best[span]):
 			out.append([span, roundf(power_best[span]), roundf(records_before[span])])
 	return out
+
+
+## Finished, all of it. An FTP test given up before there's an answer isn't.
+func completed() -> bool:
+	return finished and not (workout and workout.id == Workout.TEST_ID \
+			and Workout.test_result(samples).is_empty())
 
 
 func summary() -> Dictionary:
@@ -300,5 +313,5 @@ func summary() -> Dictionary:
 		"avg_cadence": roundf(average_cadence()),
 		"ascent": roundf(ascent),
 		"energy_kj": roundf(energy / 1000.0),
-		"completed": finished,
+		"completed": completed(),
 	}

@@ -11,10 +11,32 @@ func _index_path() -> String:
 
 
 func rides() -> Array:
-	if not FileAccess.file_exists(_index_path()):
+	var json := JSON.new()
+	if FileAccess.file_exists(_index_path()) \
+			and json.parse(FileAccess.get_file_as_string(_index_path())) == OK and json.data is Array:
+		return json.data
+	return _rebuild_index()
+
+
+## The index is missing or broken: every ride's own file holds its summary too,
+## so it's made again from those (named by date, so in order).
+func _rebuild_index() -> Array:
+	if not DirAccess.dir_exists_absolute(dir):
 		return []
-	var data = JSON.parse_string(FileAccess.get_file_as_string(_index_path()))
-	return data if data is Array else []
+	var names := Array(DirAccess.get_files_at(dir)).filter(func(n: String) -> bool:
+		return n.ends_with(".json") and n != "index.json")
+	if names.is_empty():
+		return []
+	names.sort()
+	var out := []
+	for n in names:
+		var json := JSON.new()
+		if json.parse(FileAccess.get_file_as_string(dir.path_join(n))) == OK \
+				and json.data is Dictionary and json.data.get("summary") is Dictionary:
+			out.append(json.data["summary"])
+	push_warning("the ride index in %s was missing or broken: made again from %d of %d rides" % [dir, out.size(), names.size()])
+	SafeFile.store(_index_path(), JSON.stringify(out, " "))
+	return out
 
 
 ## Saves a ride and returns its summary with the file name added, its XP
@@ -29,26 +51,23 @@ func save(ride: Ride, xp := {}, extra := {}) -> Dictionary:
 	if not xp.is_empty():
 		summary["xp"] = xp["total"]
 		summary["xp_parts"] = xp["parts"]
+	var all := rides()
 	DirAccess.make_dir_recursive_absolute(dir)
 	var stamp: String = summary["date"].replace(":", "").replace(" ", "_").replace("-", "")
 	var name := "%s_%s" % [stamp, summary["id"]]
-	var f := FileAccess.open(dir.path_join(name + ".json"), FileAccess.WRITE)
-	if f == null:
-		push_warning("couldn't save the ride: %s" % error_string(FileAccess.get_open_error()))
-		return summary
+	var path := dir.path_join(name + ".json")
 	summary["file"] = name
-	f.store_string(JSON.stringify({"summary": summary, "samples": ride.samples}))
-	f.close()
-	var all := rides()
-	all.append(summary)
-	var idx := FileAccess.open(_index_path(), FileAccess.WRITE)
-	if idx == null:
+	var err := SafeFile.store(path, JSON.stringify({"summary": summary, "samples": ride.samples}))
+	if err != OK:
 		summary.erase("file")
-		DirAccess.remove_absolute(ProjectSettings.globalize_path(dir.path_join(name + ".json")))
-		push_warning("couldn't save the ride index: %s" % error_string(FileAccess.get_open_error()))
+		push_warning("couldn't save the ride: %s" % error_string(err))
 		return summary
-	idx.store_string(JSON.stringify(all, " "))
-	idx.close()
+	all.append(summary)
+	err = SafeFile.store(_index_path(), JSON.stringify(all, " "))
+	if err != OK:
+		summary.erase("file")
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
+		push_warning("couldn't save the ride index: %s" % error_string(err))
 	return summary
 
 

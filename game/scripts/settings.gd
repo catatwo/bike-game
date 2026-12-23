@@ -37,6 +37,6 @@ func save_file(path := PATH) -> void:
 	cf.set_value("screen", "quality", quality)
 	cf.set_value("screen", "show_fps", show_fps)
 	cf.set_value("riders", "last", last_rider)
-	var err := cf.save(path)
+	var err := SafeFile.store(path, cf.encode_to_text())
 	if err != OK:
 		push_warning("couldn't save settings: %s" % error_string(err))

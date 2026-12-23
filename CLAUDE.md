@@ -263,8 +263,18 @@ another computer running this bridge, keeps the bridge from finding it.
   after resetting it. A whole-island north-up map was tried first and
   called useless. It sits in its own square (`Hud.MAP_SIZE`) at the bottom
   right, as tall as the height profile beside it (the maintainer's layout).
-- **Settings are saved when you leave the Settings screen (Esc)**, and on
-  ride start (last choice) or camera change. A test that changes a setting
+- 🔴 **Save files only through `SafeFile.store`** (written beside the old
+  file, then renamed over it, 2026-12-23): a file cut short by switching off
+  at the wall lost a rider or their whole history. As a backstop,
+  `History.rides()` makes a broken or missing `index.json` again from the
+  ride files, and a rider whose `rider.cfg` can't be read is kept as
+  "Rider <n>".
+- **The ride clock waits for the first pedal stroke** (`Ride.idle` starts at
+  `INF`), or every best and ghost would carry the wait. Power records are
+  compared in whole watts, as they're saved. A finished ride isn't always
+  `completed()`: an FTP test with no answer earns nothing.
+- **Settings are saved when you leave the Settings screen (Esc)**, when the
+  screen sleeps, and on ride start (last choice) or camera change. A test that changes a setting
   and screenshots before Esc sees nothing on disk; that's expected.
 - **Sounds are generated at image build** by `tools/make_sounds.py`; never
   commit WAVs. The music loops are rendered three times and the middle one

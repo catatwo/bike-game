@@ -340,7 +340,7 @@ func _main_screen() -> Control:
 	var box := VBoxContainer.new()
 	box.position = Vector2(110, 120)
 	box.custom_minimum_size = Vector2(640, 0)
-	box.add_theme_constant_override("separation", 10)
+	box.add_theme_constant_override("separation", 6)
 	var title := UiStyle.label("BIKE GAME", 96, accent, true, 900)
 	title.add_theme_constant_override("outline_size", 18)
 	title.add_theme_color_override("font_outline_color", Color(UiStyle.HOT, 0.35))
@@ -372,12 +372,12 @@ func _main_screen() -> Control:
 	box.add_child(_button("Exit", func() -> void: exit_requested.emit()))
 	box.add_child(_gap(8))
 	if rider.weight == 80.0 and rider.ftp == 150.0:
-		box.add_child(_wrap("First time, %s? Set your weight in Settings and take the FTP test in Workouts: speeds and workouts depend on them." % rider.name,
+		box.add_child(_wrap("First time? Set your weight in Settings, and take the FTP test in Workouts.",
 				26, UiStyle.WARN))
 	if settings.pedal_start:
 		box.add_child(_wrap("Or just start pedalling: a free ride starts by itself.", 26, UiStyle.FAINT))
 	var p := UiStyle.panel(box, Color(accent, 0.6))
-	p.position = Vector2(80, 56)
+	p.position = Vector2(80, 40)  # all of it above the bike's status, at the bottom
 	root.add_child(p)
 	return root
 
@@ -1201,7 +1201,9 @@ func _summary_screen(s: Dictionary, best_before: Dictionary, xp_before: int) -> 
 		if test.is_empty():
 			color = UiStyle.WARN
 	if not s.has("file"):
-		note = "Rides under a minute aren't saved."
+		var short: bool = s["time"] < 60.0
+		note = "Rides under a minute aren't saved." if short else "This ride couldn't be saved. Is the disk full?"
+		color = UiStyle.DIM if short else UiStyle.BAD
 	if note != "":
 		var nl := _wrap(note, 32, color, 820)
 		nl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER

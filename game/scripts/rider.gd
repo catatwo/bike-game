@@ -66,6 +66,6 @@ func save_file() -> void:
 	cf.set_value("rider", "color", color)
 	cf.set_value("rider", "camera", camera)
 	cf.set_value("rider", "last_choice", last_choice)
-	var err := cf.save(_cfg_path())
+	var err := SafeFile.store(_cfg_path(), cf.encode_to_text())
 	if err != OK:
 		push_warning("couldn't save %s's settings: %s" % [name, error_string(err)])
