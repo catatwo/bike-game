@@ -21,8 +21,11 @@ STATUS = _uuid(0x2ADA)  # Fitness Machine Status: what happened on the bike
 TRAINING_STATUS = _uuid(0x2AD3)  # what the bike thinks is going on: idle, riding...
 
 OP_REQUEST_CONTROL = 0x00
+OP_RESET = 0x01
+OP_SET_RESISTANCE_LEVEL = 0x04
 OP_SET_TARGET_POWER = 0x05
 OP_START_OR_RESUME = 0x07
+OP_STOP_OR_PAUSE = 0x08
 OP_SET_SIMULATION = 0x11
 OP_RESPONSE = 0x80
 
@@ -135,6 +138,24 @@ def request_control() -> bytes:
 
 def start_or_resume() -> bytes:
     return bytes([OP_START_OR_RESUME])
+
+
+def reset() -> bytes:
+    return bytes([OP_RESET])
+
+
+def stop() -> bytes:
+    return bytes([OP_STOP_OR_PAUSE, 0x01])
+
+
+def pause() -> bytes:
+    return bytes([OP_STOP_OR_PAUSE, 0x02])
+
+
+def set_resistance_level(level: int) -> bytes:
+    """A level as the Domyos takes it: one byte, whole levels (the standard
+    says tenths, which it refuses)."""
+    return bytes([OP_SET_RESISTANCE_LEVEL, _clamp(level, 0, 255)])
 
 
 def set_simulation(grade_pct: float, wind_mps: float = 0.0,

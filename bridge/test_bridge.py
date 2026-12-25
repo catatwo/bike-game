@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import appmode
 import bikebridge
 import ftms
 
@@ -238,6 +239,193 @@ class Ride(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.task, 2)
 
 
+def reading(level, rpm=85):
+    """Speed, cadence, resistance level and power, as the Domyos sends them."""
+    return "6400f609" + struct.pack("<HhH", rpm * 2, level, 20).hex()
+
+
+class WhichMode(unittest.TestCase):
+    """appmode's judgement, on what a real Challenge Bike reported."""
+
+    def look(self, *readings, settle=0.0):
+        look = appmode.Look(0.0, settle)
+        for i, (level, rpm) in enumerate(readings):
+            look.reading(i + 0.5, level, rpm)
+        return look.app_controlled
+
+    def test_starting_to_pedal_in_its_own_mode(self):  # 2026-12-23, before play
+        self.assertIs(self.look((5, 18), (1, 48), (2, 75), (2, 79)), False)
+
+    def test_starting_to_pedal_after_play(self):  # 2026-11-22
+        self.assertIs(self.look((11, 30), (6, 60), (7, 80)), True)
+
+    def test_barely_turning_says_nothing(self):
+        self.assertIsNone(self.look((1, 20), (1, 30), (1, 0)))
+
+    def test_one_reading_is_not_enough(self):
+        self.assertIsNone(self.look((1, 80), (11, 80)))
+
+    def test_the_level_gets_time_to_follow(self):
+        self.assertIs(self.look((1, 80), (1, 80), (10, 80), (11, 80), settle=2.0), True)
+
+
+class WhatToTry(unittest.TestCase):
+    def setUp(self):
+        self.file = Path(self.enterContext(tempfile.TemporaryDirectory())) / "state/app-mode.json"
+
+    def app(self, bike="Domyos-Biking-1234"):
+        app = appmode.AppMode(self.file)
+        app.connected(bike)
+        return app
+
+    def test_only_these_bikes(self):
+        self.assertEqual(self.app().to_try(), list(appmode.SEQUENCES))
+        for name in ("KICKR 1234", "Domyos-Bike-1234", None):
+            self.assertEqual(self.app(name).to_try(), [], name)
+
+    def test_the_one_that_worked_comes_first_next_time(self):
+        self.app().result("pause, then start", True)
+        self.assertEqual(self.app().to_try()[0], "pause, then start")
+
+    def test_until_it_fails(self):
+        self.app().result("pause, then start", True)
+        self.app().result("pause, then start", False)
+        self.assertEqual(self.app().to_try()[-1], "pause, then start")
+
+    def test_it_gives_up_on_those_that_keep_failing(self):
+        for _ in range(appmode.GIVE_UP):
+            for name in appmode.SEQUENCES:
+                self.assertIn(name, self.app().to_try())
+                self.app().result(name, False)
+        self.assertEqual(self.app().to_try(), [])
+
+    def test_a_broken_state_file_is_no_trouble(self):
+        self.file.parent.mkdir()
+        for text in ("", "[]", '{"works": "magic", "failed": null}', '{"failed": 2}'):
+            self.file.write_text(text)
+            self.assertEqual(self.app().to_try(), list(appmode.SEQUENCES), text)
+
+
+class IntoAppMode(unittest.IsolatedAsyncioTestCase):
+    """The whole way, with a bike that only one sequence switches."""
+
+    def setUp(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        steps = {name: [0.01 if isinstance(s, float) else s for s in seq]
+                 for name, seq in appmode.SEQUENCES.items()}
+        for where, what, value in (
+                (appmode, "SETTLE", 0.02), (appmode, "LOOK", 1.0), (appmode, "SEQUENCES", steps),
+                (bikebridge, "MIN_WRITE_GAP", 0), (bikebridge, "PEDAL_AGAIN", 0.05)):
+            self.enterContext(mock.patch.object(where, what, value))
+        self.app = appmode.AppMode(folder / "app-mode.json")
+        self.app.connected("Domyos-Biking-1234")
+
+    async def stop(self):
+        self.client.is_connected = False
+        for task in (self.task, self.rider):
+            await asyncio.wait_for(task, 3)
+
+    async def ride(self, switched, target=b'{"grade": 4.0}'):
+        """Connects, stands still, then pedals. switched: what of the
+        commands so far puts the bike in its app-controlled mode."""
+        self.link = bikebridge.Link()
+        self.link.send = lambda **msg: None
+        self.state = {}
+        self.switching = []
+        self.rpm = 0
+        self.client = client = FakeClient(1 << 13 | 1 << 3, echo_start=True)
+        write = client.write_gatt_char
+
+        async def as_the_domyos(uuid, data, response=False):
+            if data[0] == ftms.OP_RESET:  # it reports our own reset and stop
+                client.status(ftms.STATUS_RESET)
+            elif data[0] == ftms.OP_STOP_OR_PAUSE:
+                client.status(ftms.STATUS_STOPPED_BY_USER)
+            await write(uuid, data, response)
+
+        async def pedal():
+            while client.is_connected:
+                if ftms.INDOOR_BIKE_DATA in client.handlers:
+                    level = (11 if switched(client.writes) else 1) if self.rpm else 0
+                    client.notify(reading(level, self.rpm))
+                    self.switching.append(self.state.get("switching", False))
+                await asyncio.sleep(0.005)
+        client.write_gatt_char = as_the_domyos
+        self.task = asyncio.create_task(bikebridge.ride(client, self.link, self.state, self.app))
+        self.rider = asyncio.create_task(pedal())
+        self.addAsyncCleanup(self.stop)
+        self.link.datagram_received(target, None)
+        await until(lambda: len(client.writes) == 3)
+        await asyncio.sleep(0.1)
+        self.assertEqual(len(client.writes), 3, "nothing is tried while nobody pedals")
+        self.assertFalse(any(self.switching))
+        self.rpm = 80
+        await until(lambda: any(self.switching) and not self.switching[-1])
+        await asyncio.sleep(0.1)
+        return client.writes[3:]
+
+    control, go = ftms.request_control(), ftms.start_or_resume()
+    flat, hill = ftms.set_simulation(0), ftms.set_simulation(4)
+
+    async def test_it_tries_until_the_bike_is_in_it_then_rides_the_hill(self):
+        writes = await self.ride(lambda w: ftms.reset() in w and w[-1] != ftms.reset())
+        self.assertEqual(writes, [
+            self.flat, self.control, ftms.stop(), self.control, self.go,
+            self.flat, ftms.reset(), self.control, self.go,
+            self.flat, self.hill])
+        self.assertEqual(self.app.works, "reset, then start")
+        self.assertTrue(self.state["controlled"])
+
+    async def test_a_bike_already_in_it_is_left_alone(self):
+        # They pressed play before they started pedalling.
+        self.assertEqual(await self.ride(lambda w: True), [self.flat, self.hill])
+        self.assertIsNone(self.app.works)
+
+    async def test_when_nothing_works_the_ride_goes_on(self):
+        writes = await self.ride(lambda w: False, b'{"power": 150}')
+        self.assertEqual(writes[-3:], [self.control, self.go, ftms.set_target_power(150)])
+        self.assertEqual(self.app.failed, dict.fromkeys(appmode.SEQUENCES, 1))
+        self.assertTrue(self.state["controlled"])
+
+    async def test_stopping_halfway_counts_against_nothing(self):
+        def stops(writes):
+            if ftms.stop() in writes:
+                self.rpm = 0
+            return False
+        writes = await self.ride(stops)
+        self.assertNotIn(ftms.reset(), writes)
+        self.assertEqual(self.app.failed, {})
+        self.assertEqual(writes[-1], self.hill)
+
+
+class LongerTimeout(unittest.IsolatedAsyncioTestCase):
+    def test_the_command_the_bike_accepted(self):  # captured 2026-12-23
+        self.assertEqual(bikebridge.connection_update(3585, 3.0).hex(),
+                         "0113200e010e0c00260000002c0100000000")
+
+    def test_finds_the_bike_among_the_connections(self):
+        def one(handle, address):
+            return struct.pack("<H6sBBHI", handle, bytes.fromhex(address)[::-1], 0x80, 1, 1, 0)
+        found = (struct.pack("<HH", 0, 2) + one(7, "112233445566")
+                 + one(3585, "AABBCCDDEEFF") + bytes(16 * 8))
+        self.assertEqual(bikebridge.handle_of(found, "aa:bb:cc:dd:ee:ff"), 3585)
+        self.assertIsNone(bikebridge.handle_of(found, "AA:BB:CC:DD:EE:00"))
+
+    async def test_it_is_set_again_in_case_the_bike_asks_for_its_own(self):
+        asked = []
+        with mock.patch.object(bikebridge, "LINK_TIMEOUT_AT", (0, 0.01, 0.02)), \
+                mock.patch.object(bikebridge, "longer_timeout",
+                                  lambda address: asked.append(address) or True):
+            await bikebridge.keep_timeout_long("AA:BB")
+        self.assertEqual(asked, ["AA:BB"] * 3)
+
+    async def test_not_being_allowed_is_no_trouble(self):
+        for problem in (PermissionError("no"), AttributeError("AF_BLUETOOTH")):
+            with mock.patch.object(bikebridge, "longer_timeout", side_effect=problem) as asked:
+                await bikebridge.keep_timeout_long("AA:BB")
+            self.assertEqual(asked.call_count, 1)
+
+
 class LinkInput(unittest.TestCase):
     def test_ignores_junk_and_only_flags_real_changes(self):
         link = bikebridge.Link()
@@ -322,7 +510,7 @@ class Reconnecting(unittest.IsolatedAsyncioTestCase):
         self.let_go_of = let_go_of
 
     async def run_until(self, check):
-        async def ride(client, link, state):
+        async def ride(client, link, state, app):
             self.events.append("ride")
             await asyncio.sleep(3600)
 
@@ -394,7 +582,7 @@ class DroppedLinks(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.001)
                 return Device()
 
-        async def ride(client, link, state):
+        async def ride(client, link, state, app):
             await asyncio.sleep(0.001)  # the bike drops the link at once
 
         async def restart(bike):

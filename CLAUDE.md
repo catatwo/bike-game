@@ -183,14 +183,34 @@ another computer running this bridge, keeps the bridge from finding it.
   play pressed only while the bridge isn't itself asking.
   It also asks again (control, then start) when the rider starts pedalling
   after `PEDAL_AGAIN` s still: at power-on the first ask goes out before
-  anyone is on the bike. Still unexplained (2026-09-29): the Domyos
-  console shows "application controlled" only after play is pressed,
-  though it answers every ask with success and follows resistance-level
-  (0x04) and simulation commands before that (its reported resistance
-  level moves). Pressing play sends no FTMS status at all. The bridge logs
-  the bike's resistance level whenever it changes, to see what play
-  changes. The bike also has two private channels (Nordic UART, and a
-  service 04831523-…), silent when only listened to.
+  anyone is on the bike. The bridge logs the bike's resistance level
+  whenever it changes.
+- 🔴 **The Domyos has an app-controlled mode ("virtual gear" on its
+  console) that taking control doesn't switch on; pressing play does**
+  (`bridge/appmode.py`, 2026-12-23). It says "success" to every command
+  either way, even asleep, follows hills either way, and sends nothing when
+  play is pressed. Only the console shows it, and the resistance level:
+  pedalling at 0% it's 1-2 in its own mode and 6-12 in this one (by the
+  gear). When pedalling starts, `into_app_mode()` puts the road at 0%, looks
+  at the level (`Look`), and in the bike's own mode tries `SEQUENCES` one at
+  a time (~5 s each; the game says "Switching the bike to app control...").
+  What works or fails is kept in `app-mode.json` in the bridge's state.
+  🔴 It must be this quick: the first version looked after 7 s, by when the
+  rider had pressed play, took that for its own mode and tried nothing. For
+  the same reason, "it's in it" in the log may be the rider's own press.
+  **Which sequence works, if any, isn't known yet**: look for
+  "app-controlled mode" in the bridge's log after a ride, then cut the list
+  to it. Ruled out with someone pedalling: control and start again, and
+  connecting again. The bike refuses resistance levels in tenths (the
+  standard) and takes whole ones, 1-32. Its private channels (Nordic UART,
+  and 04831523-...) are silent when only listened to. Never write to its
+  8ec9... one: that's the firmware updater.
+- 🔴 **The bike's connection had a supervision timeout of 0.4 s** (seen with
+  `btmon`, 2026-12-23): about 8 missed packets, so a moment's interference
+  dropped it mid-ride, at -57 dBm. `longer_timeout()` sets
+  `LINK_TIMEOUT` (3 s) over a raw HCI socket, which Docker allows with host
+  networking and no extra privileges; BlueZ has no call for it. The bike
+  hanging up after ~7 minutes with nobody pedalling is separate, and normal.
 - 🔴 **The bridge must disconnect the bike when it stops.** It's process 1 in
   its container, which the kernel sends no signal it has no handler for, so
   `main()` handles SIGTERM (Docker's stop) by cancelling itself, and

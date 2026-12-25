@@ -642,6 +642,8 @@ func _bike_status() -> void:
 		menu.set_status("No Bluetooth adapter found on this computer", UiStyle.WARN)
 	elif not link.bike_connected:
 		menu.set_status("Switch on the bike", UiStyle.DIM)
+	elif link.switching:
+		menu.set_status("Switching the bike to app control...", UiStyle.WARN)
 	elif not link.controlled:
 		menu.set_status("Bike connected: %s  -  asking it to take control (or press play on the bike)"
 				% link.bike_name, UiStyle.WARN)
@@ -652,6 +654,8 @@ func _bike_status() -> void:
 	if state == State.RIDE:
 		if not link.bike_connected:
 			ride_status = "Bike disconnected"
+		elif link.switching:
+			ride_status = "Switching the bike to app control..."
 		elif not link.controlled:
 			ride_status = "The bike isn't taking the hills yet: press play on it"
 	hud.set_status(ride_status)

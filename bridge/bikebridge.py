@@ -4,9 +4,10 @@
 bike -> game, JSON datagrams to 127.0.0.1:47810
     {"type": "status", "state": "searching" | "connected" | "no_adapter",
      "bike": name, "simulation": bool, "erg": bool,
-     "controlled": bool}                                   every second
+     "controlled": bool, "switching": bool}                every second
         (controlled: the bike has accepted control and started, so it
-        takes the gradient and wattage; until then it's only read)
+        takes the gradient and wattage; until then it's only read;
+        switching: getting it into its app-controlled mode, see appmode.py)
     {"type": "ride", "power": W, "cadence": rpm, "speed": km/h}  per reading
 game -> bike, JSON datagrams to 127.0.0.1:47811
     {"grade": percent}   ride a hill (the bike sets its own resistance)
@@ -20,15 +21,19 @@ game can be worked on away from the bike.
 
 import argparse
 import asyncio
+import contextlib
+import fcntl
 import itertools
 import json
 import logging
 import os
 import random
 import signal
+import socket
 import struct
 from pathlib import Path
 
+import appmode
 import ftms
 
 GAME_PORT = 47810
@@ -36,6 +41,7 @@ BRIDGE_PORT = 47811
 STATE_FILE = (Path(os.environ.get("XDG_STATE_HOME",
                                   Path.home() / ".local/state"))
               / "bike-game/bike-address")
+APP_MODE_FILE = STATE_FILE.with_name("app-mode.json")
 MIN_WRITE_GAP = 0.5  # seconds between commands to the bike
 CONTROL_RETRY = 3.0  # seconds between asks when the bike refuses control
 ANSWER_WAIT = 3.0  # seconds to wait for the bike to answer a command
@@ -44,6 +50,8 @@ ADAPTER_RETRY = 15.0  # seconds between looks for a Bluetooth adapter
 SHORT_LINK = 30.0  # a connection that ends sooner than this counts as dropped...
 DROPS_BEFORE_RESTART = 3  # ...and this many in a row restart the computer's Bluetooth,
 RESTART_GAP = 300.0  # at most this often (seconds)
+LINK_TIMEOUT = 3.0  # seconds of silence before Bluetooth gives up on the bike...
+LINK_TIMEOUT_AT = (0, 8, 40, 100)  # ...set this long after connecting: the bike may ask for its own
 RECONNECT_GAP = 2.0  # seconds between one connection ending and the next search
 
 log = logging.getLogger("bikebridge")
@@ -97,7 +105,7 @@ def command_for(target: dict, features: ftms.Features) -> bytes | None:
     return None
 
 
-async def ride(client, link: Link, state: dict):
+async def ride(client, link: Link, state: dict, app: appmode.AppMode | None = None):
     """One connected session, until the bike disconnects. `client` is a
     bleak BleakClient, or anything with the same four members.
 
@@ -105,7 +113,10 @@ async def ride(client, link: Link, state: dict):
     (the same as pressing play on its console). Straight after power-on it
     may refuse both, so the bridge keeps asking until it agrees, and asks
     again whenever the bike reports it was reset, stopped or lost control,
-    or refuses a command."""
+    or refuses a command.
+
+    `app` knows how to get a bike that takes control, but doesn't go into its
+    app-controlled mode by itself, into it (appmode.py)."""
     features = ftms.parse_features(await client.read_gatt_char(ftms.FEATURE))
     state["simulation"] = features.simulation
     state["erg"] = features.target_power
@@ -122,6 +133,7 @@ async def ride(client, link: Link, state: dict):
     moving = False
     resistance = None
     asking = False  # a request for control or to start is on its way
+    look = None  # watching the readings for the mode the bike is in
 
     def on_data(_, data):
         nonlocal still_since, moving, resistance
@@ -146,6 +158,8 @@ async def ride(client, link: Link, state: dict):
             if value is not None:
                 reading[key] = value
         log.debug("reading %s", reading)
+        if look:
+            look.reading(loop.time(), d.resistance, reading["cadence"])
         link.send(type="ride", **reading)
 
     def on_control(_, data):
@@ -167,6 +181,8 @@ async def ride(client, link: Link, state: dict):
             return
         code, meaning = status
         log.info("bike: %s (%s)", meaning, bytes(data).hex())
+        if asking and code in (ftms.STATUS_RESET, ftms.STATUS_STOPPED_BY_USER):
+            return  # our own reset or stop, reported back
         if code in (ftms.STATUS_RESET, ftms.STATUS_STOPPED_BY_USER,
                     ftms.STATUS_STOPPED_BY_SAFETY_KEY, ftms.STATUS_CONTROL_LOST):
             state["controlled"] = False
@@ -230,6 +246,57 @@ async def ride(client, link: Link, state: dict):
             except TimeoutError:
                 pass
 
+    async def app_controlled(settle: float) -> bool | None:
+        """Puts the road at 0% and looks which mode the bike is in. None:
+        can't tell, because they stopped pedalling or it doesn't say."""
+        nonlocal look
+        await command(ftms.set_simulation(0))
+        look = appmode.Look(loop.time(), settle)
+        try:
+            while (client.is_connected and moving and look.app_controlled is None
+                    and loop.time() < look.end):
+                await asyncio.sleep(0.05)
+            return look.app_controlled
+        finally:
+            look = None
+
+    async def into_app_mode():
+        """They've just started pedalling: gets the bike into its
+        app-controlled mode, if it isn't in it."""
+        nonlocal asking
+        began = loop.time()
+        asking = True
+        state["switching"] = True
+        try:
+            is_in = await app_controlled(0)
+            log.info("pedalling started: the bike is %s", {
+                True: "in its app-controlled mode", False: "in its own mode",
+                None: "in a mode that can't be told"}[is_in] + f" (level {resistance} at 0%)")
+            for name in app.to_try() if is_in is False else []:
+                for step in appmode.SEQUENCES[name]:
+                    if isinstance(step, bytes):
+                        got = await command(step)
+                        if got not in ("success", "no answer"):
+                            log.info("   0x%s: %s", step.hex(), got)
+                    else:
+                        await asyncio.sleep(step)
+                is_in = await app_controlled(appmode.SETTLE)
+                log.info("app-controlled mode: tried %s: %s (level %s at 0%%, %.1f s after "
+                         "pedalling started)", name, {True: "it's in it", False: "no",
+                                                      None: "can't tell"}[is_in],
+                         resistance, loop.time() - began)
+                if is_in is None:
+                    break  # stopped pedalling, or the bike went away
+                app.result(name, is_in)
+                if is_in:
+                    break
+        finally:
+            asking = False
+            state["switching"] = False
+        if is_in is not True and client.is_connected:
+            await take_control()  # whatever the last one tried left it in
+        link.changed.set()  # back to the hill or wattage the game asked for
+
     # Indications must be on before the first write, or the bike can't answer.
     await client.start_notify(ftms.CONTROL_POINT, on_control)
     await client.start_notify(ftms.INDOOR_BIKE_DATA, on_data)
@@ -247,8 +314,11 @@ async def ride(client, link: Link, state: dict):
             # The start is sent as soon as the bike connects, which at power-on
             # is before anyone is on it; ask again once someone is.
             pedalling.clear()
-            log.info("pedalling started: asking the bike for control and to start again")
-            await take_control()
+            if app and app.to_try() and features.simulation:
+                await into_app_mode()
+            else:
+                log.info("pedalling started: asking the bike for control and to start again")
+                await take_control()
             continue
         if lost.is_set():
             await take_control()
@@ -369,6 +439,57 @@ async def restart_bluetooth(bike: str) -> str:
         bus.disconnect()
 
 
+def handle_of(connections: bytes, address: str) -> int | None:
+    """The bike's connection handle, in the kernel's list of connections."""
+    count = struct.unpack_from("<H", connections, 2)[0]
+    for i in range(count):
+        handle, addr = struct.unpack_from("<H6s", connections, 4 + 16 * i)
+        if ":".join(f"{b:02X}" for b in reversed(addr)) == address.upper():
+            return handle
+    return None
+
+
+def connection_update(handle: int, timeout: float) -> bytes:
+    """HCI LE Connection Update: readings every 15-47.5 ms, as the Domyos
+    asks for, and `timeout` seconds of silence before giving up."""
+    return struct.pack("<BHBHHHHHHH", 0x01, 0x2013, 14, handle, 0x0C, 0x26, 0,
+                       round(timeout * 100), 0, 0)
+
+
+def longer_timeout(address: str) -> bool:
+    """Has the computer's Bluetooth wait LINK_TIMEOUT before it gives up on
+    the bike. BlueZ has no call for it, so this talks to the adapter."""
+    for adapter in range(4):
+        with socket.socket(socket.AF_BLUETOOTH, socket.SOCK_RAW, socket.BTPROTO_HCI) as s:
+            try:
+                s.bind((adapter,))
+                found = bytearray(struct.pack("<HH", adapter, 10) + bytes(16 * 10))
+                fcntl.ioctl(s.fileno(), 0x800448D4, found)  # HCIGETCONNLIST
+            except OSError:
+                continue  # no such adapter
+            handle = handle_of(found, address)
+            if handle is not None:
+                s.send(connection_update(handle, LINK_TIMEOUT))
+                return True
+    return False
+
+
+async def keep_timeout_long(address: str):
+    """The Domyos asks for a timeout of 0.4 s, about 8 missed packets, so a
+    moment's interference dropped the connection mid-ride."""
+    waited = 0
+    for at in LINK_TIMEOUT_AT:
+        await asyncio.sleep(at - waited)
+        waited = at
+        try:
+            done = longer_timeout(address)
+        except (OSError, AttributeError) as exc:  # not allowed, or not built in
+            log.info("can't set a longer Bluetooth timeout: %s", exc)
+            return
+        if done and at == LINK_TIMEOUT_AT[0]:
+            log.info("Bluetooth now waits %g s before giving up on the bike", LINK_TIMEOUT)
+
+
 async def run_bike(link: Link, state: dict, name: str | None):
     from bleak import BleakClient, BleakScanner
 
@@ -376,9 +497,10 @@ async def run_bike(link: Link, state: dict, name: str | None):
     problem = ""
     drops = 0
     restarted = -RESTART_GAP
+    app = appmode.AppMode(APP_MODE_FILE)
     while True:
         state.update(state="searching", bike=None, simulation=False,
-                     erg=False, controlled=False)
+                     erg=False, controlled=False, switching=False)
         known = remembered_address()
 
         def is_bike(device, adv):
@@ -417,7 +539,14 @@ async def run_bike(link: Link, state: dict, name: str | None):
                 remember(device.address)
                 state.update(state="connected",
                              bike=device.name or device.address)
-                await ride(client, link, state)
+                app.connected(device.name)
+                timeout = asyncio.create_task(keep_timeout_long(device.address))
+                try:
+                    await ride(client, link, state, app)
+                finally:
+                    timeout.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await timeout
             log.info("the bike disconnected, after %.0f s", loop.time() - began)
         except Exception as exc:  # bleak and D-Bus raise many kinds
             log.warning("bike connection ended: %s", exc)
